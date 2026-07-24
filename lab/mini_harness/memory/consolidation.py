@@ -41,14 +41,15 @@ class ConsolidationEngine:
         # 简化实现：提取摘要
         summary = "\n".join(recent_messages[-10:])
 
-        # 识别主题
+        # 识别主题（中英文）
         topics = set()
         for msg in recent_messages[-5:]:
-            if any(w in msg.lower() for w in ["bug", "error", "issue"]):
+            ml = msg.lower()
+            if any(w in ml for w in ["bug", "error", "issue", "bug", "错误", "问题", "故障"]):
                 topics.add("issues")
-            if any(w in msg.lower() for w in ["feature", "new", "add"]):
+            if any(w in ml for w in ["feature", "new", "add", "功能", "新增", "添加"]):
                 topics.add("features")
-            if any(w in msg.lower() for w in ["refactor", "improve"]):
+            if any(w in ml for w in ["refactor", "improve", "重构", "改进", "优化"]):
                 topics.add("improvements")
 
         return {
@@ -58,7 +59,7 @@ class ConsolidationEngine:
         }
 
     async def gather_phase(self, messages: List[str], orient_result: Dict) -> Dict[str, List[str]]:
-        """阶段 2：收集信息"""
+        """阶段 2：收集信息（关键词启发式，支持中英文）"""
         gathered = {
             "user_preferences": [],
             "project_updates": [],
@@ -66,23 +67,25 @@ class ConsolidationEngine:
             "decisions": [],
         }
 
+        # 关键词集合（中英文都覆盖）
+        pref_keywords = ("prefer", "like", "喜好", "喜欢", "偏好", "习惯")
+        update_keywords = ("completed", "finished", "done", "完成", "搞定", "已实现", "做好了")
+        lesson_keywords = ("learned", "discovered", "found", "学到", "发现", "教训", "经验")
+        decision_keywords = ("decide", "choose", "decided", "决定", "选择", "确定了")
+
         for msg in messages[-20:]:
             msg_lower = msg.lower()
 
-            # 提取偏好
-            if "prefer" in msg_lower or "like" in msg_lower:
+            if any(w in msg_lower for w in pref_keywords):
                 gathered["user_preferences"].append(msg[:100])
 
-            # 提取项目更新
-            if any(w in msg_lower for w in ["completed", "finished", "done"]):
+            if any(w in msg_lower for w in update_keywords):
                 gathered["project_updates"].append(msg[:100])
 
-            # 提取教训
-            if any(w in msg_lower for w in ["learned", "discovered", "found"]):
+            if any(w in msg_lower for w in lesson_keywords):
                 gathered["learned_lessons"].append(msg[:100])
 
-            # 提取决策
-            if any(w in msg_lower for w in ["decide", "choose", "decided"]):
+            if any(w in msg_lower for w in decision_keywords):
                 gathered["decisions"].append(msg[:100])
 
         return gathered

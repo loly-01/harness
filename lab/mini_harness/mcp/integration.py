@@ -323,16 +323,32 @@ class MCPToolRegistry:
             return False, None, str(e)
 
     async def _get_client(self, server_id: str, config: MCPServerConfig) -> BaseMCPClient:
-        """获取或创建客户端"""
+        """获取或创建客户端
+
+        支持的 transport_type：
+        - "stdio": 通过 stdin/stdout 与 MCP server 进程通信（**TODO**：目前走 MockStdioMCPClient，
+          待接入真实的 subprocess JSON-RPC 客户端）
+        - "streamable_http" / "http": 通过 HTTP/SSE 与 MCP server 通信（**TODO**：同上）
+        - "mock": 走内置 mock 客户端（用于本地开发/调试/集成测试）
+        """
         if server_id in self.clients:
             return self.clients[server_id]
 
         if config.transport_type == "stdio":
-            # 这里应该复用前面实现的StdioMCPClient
-            # 为了简化，我们使用一个模拟实现
+            # TODO: 接入真实 subprocess JSON-RPC over stdio
             client = MockStdioMCPClient(config.endpoint)
         elif config.transport_type in {"streamable_http", "http"}:
+            # TODO: 接入真实 streamable HTTP / SSE
             client = MockHttpMCPClient(config.endpoint)
+        elif config.transport_type == "mock":
+            # 内置 mock：按 server_id 路由到具体的 mock client
+            from mini_harness.mcp.mcp_mocks import MOCK_CLIENT_MAP
+            client_cls = MOCK_CLIENT_MAP.get(server_id)
+            if client_cls is None:
+                raise ValueError(
+                    f"未知的 mock server_id: {server_id}（已知: {sorted(MOCK_CLIENT_MAP.keys())}）"
+                )
+            client = client_cls(config.endpoint or f"mock://{server_id}")
         else:
             raise ValueError(f"Unknown transport type: {config.transport_type}")
 

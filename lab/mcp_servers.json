@@ -1,0 +1,141 @@
+{
+  "_comment": "MCP server 配置文件。simple_agent.py 启动时会读取此文件，把启用的 server 工具挂载到 ToolRegistry。",
+
+  "servers": [
+    {
+      "server_id": "lingti_bot",
+      "server_name": "Lingti Bot 🤖",
+      "transport_type": "mock",
+      "endpoint": "mock://lingti_bot",
+      "enabled": true,
+      "priority": 0,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "github",
+      "server_name": "GitHub 🐙",
+      "transport_type": "mock",
+      "endpoint": "mock://github",
+      "enabled": true,
+      "priority": 1,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "chrome_browser",
+      "server_name": "Chrome Browser 🌐",
+      "transport_type": "mock",
+      "endpoint": "mock://chrome_browser",
+      "enabled": true,
+      "priority": 2,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "china_hot",
+      "server_name": "China Hot 🔥",
+      "transport_type": "mock",
+      "endpoint": "mock://china_hot",
+      "enabled": true,
+      "priority": 3,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "slack",
+      "server_name": "Slack 💬",
+      "transport_type": "mock",
+      "endpoint": "mock://slack",
+      "enabled": true,
+      "priority": 4,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "notion",
+      "server_name": "Notion 📝",
+      "transport_type": "mock",
+      "endpoint": "mock://notion",
+      "enabled": true,
+      "priority": 5,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "postgresql",
+      "server_name": "PostgreSQL 🐘",
+      "transport_type": "mock",
+      "endpoint": "mock://postgresql",
+      "enabled": true,
+      "priority": 6,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "docker",
+      "server_name": "Docker 🐳",
+      "transport_type": "mock",
+      "endpoint": "mock://docker",
+      "enabled": true,
+      "priority": 7,
+      "timeout_seconds": 30
+    },
+    {
+      "server_id": "wikipedia",
+      "server_name": "Wikipedia 📚",
+      "transport_type": "mock",
+      "endpoint": "mock://wikipedia",
+      "enabled": true,
+      "priority": 8,
+      "timeout_seconds": 15
+    },
+    {
+      "server_id": "hacker_news",
+      "server_name": "Hacker News 📰",
+      "transport_type": "mock",
+      "endpoint": "mock://hacker_news",
+      "enabled": true,
+      "priority": 9,
+      "timeout_seconds": 20
+    },
+    {
+      "server_id": "arxiv",
+      "server_name": "ArXiv 🎓",
+      "transport_type": "mock",
+      "endpoint": "mock://arxiv",
+      "enabled": true,
+      "priority": 10,
+      "timeout_seconds": 20
+    },
+    {
+      "server_id": "currency",
+      "server_name": "Currency Exchange 💱",
+      "transport_type": "mock",
+      "endpoint": "mock://currency",
+      "enabled": true,
+      "priority": 11,
+      "timeout_seconds": 15
+    },
+    {
+      "server_id": "country",
+      "server_name": "Country Info 🌍",
+      "transport_type": "mock",
+      "endpoint": "mock://country",
+      "enabled": true,
+      "priority": 12,
+      "timeout_seconds": 15
+    },
+    {
+      "server_id": "worldtime",
+      "server_name": "World Time 🕐",
+      "transport_type": "mock",
+      "endpoint": "mock://worldtime",
+      "enabled": true,
+      "priority": 13,
+      "timeout_seconds": 15
+    },
+    {
+      "server_id": "dictionary",
+      "server_name": "Dictionary 📖",
+      "transport_type": "mock",
+      "endpoint": "mock://dictionary",
+      "enabled": true,
+      "priority": 14,
+      "timeout_seconds": 15
+    }
+  ]
+}

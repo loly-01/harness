@@ -1,15 +1,21 @@
 """
 Tests for mini_harness.orchestration module:
 - engine.py: TaskManager, WorkflowStateMachine, AgentContext, SubAgentFactory, OrchestrationEngine
+- delegate_tool.py: DelegateTaskTool
 """
+
+import asyncio
+import json
 
 import pytest
 
+from mini_harness.orchestration.delegate_tool import DelegateTaskTool
 from mini_harness.orchestration.engine import (
     AgentContext,
     OrchestrationEngine,
     StateDefinition,
     StateType,
+    SubAgent,
     SubAgentFactory,
     TaskDefinition,
     TaskManager,
@@ -373,3 +379,210 @@ class TestOrchestrationEngine:
         result = await engine.execute_workflow("only", {})
         assert result["final_state"] == "only"
         assert result["iterations"] == 0
+
+
+# ============ SubAgent executor callback Tests (engine.py 新加) ============
+
+
+class TestSubAgentExecutor:
+    """覆盖 engine.py:SubAgent 新加的 executor 参数"""
+
+    @pytest.mark.asyncio
+    async def test_executor_callback_is_used_when_provided(self):
+        calls = []
+
+        async def my_executor(task: str):
+            calls.append(task)
+            return {"status": "completed", "computed": task.upper()}
+
+        sub = SubAgent(
+            subagent_id="t1", parent_agent_id="main",
+            task_type=TaskType.LOCAL_AGENT, executor=my_executor,
+        )
+        result = await sub.execute("hello")
+        assert calls == ["hello"]
+        assert result["task"] == "hello"
+        assert result["result"] == {"status": "completed", "computed": "HELLO"}
+
+    @pytest.mark.asyncio
+    async def test_fallback_to_mock_when_no_executor(self):
+        sub = SubAgent(
+            subagent_id="t2", parent_agent_id="main",
+            task_type=TaskType.LOCAL_AGENT,
+        )
+        result = await sub.execute("anything")
+        assert result["result"]["status"] == "completed"
+        assert result["result"]["task"] == "anything"
+        assert result["result"]["agent"] == "t2"
+
+    @pytest.mark.asyncio
+    async def test_executor_exception_becomes_error_result(self):
+        async def bad_executor(task: str):
+            raise RuntimeError("boom")
+
+        sub = SubAgent(
+            subagent_id="t3", parent_agent_id="main",
+            task_type=TaskType.LOCAL_AGENT, executor=bad_executor,
+        )
+        result = await sub.execute("trigger error")
+        assert result["result"]["status"] == "error"
+        assert "boom" in result["result"]["error"]
+
+    @pytest.mark.asyncio
+    async def test_subagent_context_log_records_execution(self):
+        async def echo_executor(task: str):
+            return {"status": "completed", "task_received": task}
+
+        sub = SubAgent(
+            subagent_id="iso", parent_agent_id="parent",
+            task_type=TaskType.LOCAL_AGENT, executor=echo_executor,
+        )
+        await sub.execute("hello")
+        assert sub.context is not None
+        assert any("开始执行" in log["message"] for log in sub.context.execution_log)
+
+
+class TestSubAgentFactoryExecutor:
+    @pytest.mark.asyncio
+    async def test_factory_passes_executor_to_subagents(self):
+        async def my_executor(task):
+            return {"status": "completed", "echo": task}
+
+        factory = SubAgentFactory(parent_agent_id="p", executor=my_executor)
+        sub1 = factory.create_subagent("s1", TaskType.LOCAL_AGENT)
+        sub2 = factory.create_subagent("s2", TaskType.LOCAL_AGENT)
+        assert sub1.executor is my_executor
+        assert sub2.executor is my_executor
+        r = await sub1.execute("test1")
+        assert r["result"]["echo"] == "test1"
+
+    @pytest.mark.asyncio
+    async def test_per_subagent_executor_override(self):
+        async def default_executor(task):
+            return {"status": "completed", "which": "default"}
+
+        async def override_executor(task):
+            return {"status": "completed", "which": "override"}
+
+        factory = SubAgentFactory(parent_agent_id="p", executor=default_executor)
+        sub = factory.create_subagent(
+            "s", TaskType.LOCAL_AGENT, executor=override_executor,
+        )
+        r = await sub.execute("x")
+        assert r["result"]["which"] == "override"
+
+
+class TestOrchestrationEngineExecutorInit:
+    @pytest.mark.asyncio
+    async def test_initialize_subagent_factory_with_executor(self):
+        async def my_executor(task):
+            return {"status": "completed", "task": task}
+
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory(parent_agent_id="main", executor=my_executor)
+        assert engine.subagent_factory.executor is my_executor
+
+        sub = engine.subagent_factory.create_subagent("s", TaskType.LOCAL_AGENT)
+        r = await sub.execute("hi")
+        assert r["result"]["task"] == "hi"
+
+    @pytest.mark.asyncio
+    async def test_initialize_without_executor_falls_back_to_mock(self):
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory(parent_agent_id="main")
+        sub = engine.subagent_factory.create_subagent("s", TaskType.LOCAL_AGENT)
+        r = await sub.execute("anything")
+        assert r["result"]["status"] == "completed"
+
+
+# ============ DelegateTaskTool Tests (delegate_tool.py 新加) ============
+
+
+class TestDelegateTaskTool:
+    @pytest.mark.asyncio
+    async def test_empty_task_returns_failure(self):
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main")
+        tool = DelegateTaskTool(engine)
+        result = await tool.call({"task": ""})
+        assert result.success is False
+        assert "task 不能为空" in result.content
+
+    @pytest.mark.asyncio
+    async def test_uninitialized_factory_returns_failure(self):
+        engine = OrchestrationEngine()
+        tool = DelegateTaskTool(engine)
+        result = await tool.call({"task": "anything"})
+        assert result.success is False
+        assert "未初始化" in result.content
+
+    @pytest.mark.asyncio
+    async def test_successful_delegation_returns_subagent_result(self):
+        async def echo_executor(task):
+            return {"status": "completed", "answer": task + "!"}
+
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main", executor=echo_executor)
+        tool = DelegateTaskTool(engine)
+
+        result = await tool.call({"task": "test query"})
+        assert result.success is True
+        payload = json.loads(result.content)
+        assert payload["task"] == "test query"
+        assert payload["execution_result"]["answer"] == "test query!"
+
+    @pytest.mark.asyncio
+    async def test_subagent_failure_returns_in_error_payload(self):
+        async def bad_executor(task):
+            raise RuntimeError("sub-agent 挂了")
+
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main", executor=bad_executor)
+        tool = DelegateTaskTool(engine)
+
+        result = await tool.call({"task": "trigger failure"})
+        # SubAgent 把异常转为 status=error，tool 仍 success=true（payload 里能看到错误）
+        assert result.success is True
+        payload = json.loads(result.content)
+        assert payload["execution_result"]["status"] == "error"
+        assert "sub-agent 挂了" in payload["execution_result"]["error"]
+
+    @pytest.mark.asyncio
+    async def test_timeout_returns_failure(self):
+        async def slow_executor(task):
+            await asyncio.sleep(5)
+            return {"status": "completed"}
+
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main", executor=slow_executor)
+        tool = DelegateTaskTool(engine, default_timeout=0.1)
+
+        result = await tool.call({"task": "slow task"})
+        assert result.success is False
+        assert "超时" in result.content
+        assert result.error_type == "TimeoutError"
+
+    def test_name_and_schema(self):
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main")
+        tool = DelegateTaskTool(engine)
+        assert tool.name() == "delegate_task"
+        assert "task" in tool.input_schema()["required"]
+
+    @pytest.mark.asyncio
+    async def test_unique_subagent_id_per_call(self):
+        async def echo_executor(task):
+            return {"status": "completed", "got": task}
+
+        engine = OrchestrationEngine()
+        engine.initialize_subagent_factory("main", executor=echo_executor)
+        tool = DelegateTaskTool(engine)
+
+        r1 = await tool.call({"task": "first"})
+        r2 = await tool.call({"task": "second"})
+
+        p1 = json.loads(r1.content)
+        p2 = json.loads(r2.content)
+        assert p1["subagent_id"] != p2["subagent_id"]
+        assert p1["subagent_id"].startswith("delegate_")
+        assert p2["subagent_id"].startswith("delegate_")

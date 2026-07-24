@@ -26,10 +26,20 @@ class ContextAssembler:
         self.token_budget = token_budget
         self.cache = {}  # 简单的内存缓存
 
-    async def analyze_query(self, user_message: str) -> MemoryRequirement:
+    async def analyze_query(self, user_message) -> MemoryRequirement:
         """分析查询，确定需要的记忆类型"""
         req = MemoryRequirement()
-        msg_lower = user_message.lower()
+        # 支持 str 或 list（多模态消息）类型
+        if isinstance(user_message, str):
+            msg_lower = user_message.lower()
+        else:
+            # 多模态消息：提取所有文本部分
+            texts = []
+            if isinstance(user_message, list):
+                for item in user_message:
+                    if isinstance(item, dict) and item.get("type") == "text":
+                        texts.append(item.get("text", ""))
+            msg_lower = " ".join(texts).lower()
 
         # 启发式规则
         if any(w in msg_lower for w in ["prefer", "style", "like", "habit"]):

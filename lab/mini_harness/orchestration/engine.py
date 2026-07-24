@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 # ============================================================================
 # 1. 枚举定义
@@ -385,35 +385,58 @@ class AgentContext:
 
 
 class SubAgentFactory:
-    """创建和管理子Agent"""
+    """创建和管理子Agent
 
-    def __init__(self, parent_agent_id: str):
+    Args:
+        parent_agent_id: 父 Agent ID
+        executor: 可选的真实任务执行回调，签名 ``async (task: str) -> Dict[str, Any]``。
+                   不传则走 mock（仅返回 status=completed，不真做事）。
+    """
+
+    def __init__(
+        self,
+        parent_agent_id: str,
+        executor: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
+    ):
         self.parent_agent_id = parent_agent_id
+        self.executor = executor
         self.subagents: Dict[str, "SubAgent"] = {}
 
-    def create_subagent(self, subagent_id: str, task_type: TaskType) -> "SubAgent":
-        """创建子Agent"""
+    def create_subagent(
+        self,
+        subagent_id: str,
+        task_type: TaskType,
+        executor: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
+    ) -> "SubAgent":
+        """创建子Agent（可临时覆盖 factory 默认 executor）"""
         subagent = SubAgent(
             subagent_id=subagent_id,
             parent_agent_id=self.parent_agent_id,
             task_type=task_type,
+            executor=executor or self.executor,
         )
         self.subagents[subagent_id] = subagent
         return subagent
 
 
 class SubAgent:
-    """子Agent"""
+    """子Agent
+
+    Args:
+        executor: 可选的真实任务执行回调。如果传入，会用它替代默认 mock 行为。
+    """
 
     def __init__(
         self,
         subagent_id: str,
         parent_agent_id: str,
         task_type: TaskType,
+        executor: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
     ):
         self.subagent_id = subagent_id
         self.parent_agent_id = parent_agent_id
         self.task_type = task_type
+        self.executor = executor
         self.context: Optional[AgentContext] = None
 
     async def execute(
@@ -424,19 +447,33 @@ class SubAgent:
             self.context = ctx
             ctx.log(f"开始执行子Agent任务: {task}")
 
-            # 模拟执行任务
             result = await self._execute_task(task)
 
             ctx.log(f"子Agent执行完成")
             return {
                 "subagent_id": self.subagent_id,
+                "task": task,
                 "result": result,
                 "logs": ctx.execution_log,
             }
 
     async def _execute_task(self, task: str) -> Dict[str, Any]:
-        """执行具体任务"""
-        await asyncio.sleep(0.1)  # 模拟异步操作
+        """执行具体任务
+
+        优先用 executor callback（真实执行）；fallback 到内置 mock。
+        """
+        if self.executor is not None:
+            try:
+                return await self.executor(task)
+            except Exception as e:
+                return {
+                    "status": "error",
+                    "task": task,
+                    "agent": self.subagent_id,
+                    "error": str(e),
+                }
+        # 默认 mock 行为（保持向后兼容）
+        await asyncio.sleep(0.1)
         return {
             "status": "completed",
             "task": task,
@@ -475,9 +512,18 @@ class OrchestrationEngine:
         for task in tasks:
             self.task_manager.register_task(task)
 
-    def initialize_subagent_factory(self, parent_agent_id: str) -> None:
-        """初始化子Agent工厂"""
-        self.subagent_factory = SubAgentFactory(parent_agent_id)
+    def initialize_subagent_factory(
+        self,
+        parent_agent_id: str,
+        executor: Optional[Callable[[str], Awaitable[Dict[str, Any]]]] = None,
+    ) -> None:
+        """初始化子Agent工厂
+
+        Args:
+            parent_agent_id: 父 Agent ID
+            executor: 真实任务执行回调（注入到所有通过该 factory 创建的 sub-agent）
+        """
+        self.subagent_factory = SubAgentFactory(parent_agent_id, executor=executor)
 
     async def execute_workflow(
         self,
@@ -542,18 +588,59 @@ class OrchestrationEngine:
         }
 
     async def _execute_task(self, task_id: str, task: TaskDefinition) -> Dict[str, Any]:
-        """执行单个Task"""
+        """执行单个Task
+
+        - LOCAL_BASH: 通过 execution_config["command"] 真实执行 shell 命令
+        - LOCAL_AGENT: 委托给 sub-agent factory 的真实 executor
+        - IN_PROCESS_TEAMMATE: 委托给 sub-agent factory
+        """
+        import subprocess as _subprocess
+
         try:
             if task.task_type == TaskType.LOCAL_BASH:
-                # 模拟执行bash命令
-                return {"success": True, "output": f"Executed {task_id}"}
+                command = task.execution_config.get("command", "")
+                if not command:
+                    return {
+                        "success": False,
+                        "error": f"LOCAL_BASH 任务 '{task_id}' 缺少 execution_config['command']",
+                    }
+                timeout = task.execution_config.get("timeout", task.timeout_seconds)
+                try:
+                    result = _subprocess.run(
+                        command,
+                        shell=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                    )
+                    output = result.stdout
+                    if result.stderr:
+                        output += f"\n[stderr] {result.stderr}"
+                    return {
+                        "success": result.returncode == 0,
+                        "output": output,
+                        "returncode": result.returncode,
+                    }
+                except _subprocess.TimeoutExpired:
+                    return {"success": False, "error": f"命令超时（{timeout}s）: {command}"}
 
             elif task.task_type == TaskType.LOCAL_AGENT:
-                # 模拟Agent执行
-                return {"success": True, "output": f"Agent executed {task_id}"}
+                if self.subagent_factory:
+                    subagent = self.subagent_factory.create_subagent(
+                        f"subagent_{task_id}", task.task_type
+                    )
+                    context = self.state_machine.context.copy()
+                    result = await subagent.execute(task.description, context)
+                    return {"success": True, "result": result}
+                return {
+                    "success": False,
+                    "error": (
+                        f"LOCAL_AGENT 任务 '{task_id}' 需要 subagent_factory "
+                        f"（调用 initialize_subagent_factory 并传入 executor）"
+                    ),
+                }
 
             elif task.task_type == TaskType.IN_PROCESS_TEAMMATE:
-                # 创建并执行子Agent
                 if self.subagent_factory:
                     subagent = self.subagent_factory.create_subagent(
                         f"subagent_{task_id}", task.task_type
@@ -607,6 +694,7 @@ async def main():
             task_id="task_0",
             task_type=TaskType.LOCAL_BASH,
             description="数据收集",
+            execution_config={"command": "echo 'collecting data...' && date"},
         ),
         TaskDefinition(
             task_id="task_1",

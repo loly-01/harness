@@ -19,6 +19,11 @@ from mini_harness.mcp.integration import (
     MockStdioMCPClient,
     ToolSchemaCache,
 )
+from mini_harness.mcp.tool_wrapper import (
+    MCPToolWrapper,
+    discover_and_register_mcp_tools,
+)
+from mini_harness.tools.registry import ToolRegistry
 
 # ============ CachedToolSchema Tests ============
 
@@ -425,3 +430,278 @@ class TestMiniHarnessWithMCP:
         assert stats["servers_enabled"] == 2
         assert stats["tools_discovered"] > 0
         assert "schema_cache" in stats
+
+
+# ============ Mock Transport Type Tests (integration.py 新加分支) ============
+
+
+class TestMockTransportType:
+    """覆盖 integration.py:_get_client 新加的 "mock" transport_type 分支"""
+
+    @pytest.mark.asyncio
+    async def test_filesystem_routes_to_mock_stdio_client(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        registry = MCPToolRegistry(schema_cache=cache)
+        await registry.add_server(MCPServerConfig(
+            server_id="filesystem", server_name="FS",
+            transport_type="mock", endpoint="mock://filesystem",
+        ))
+        await registry.discover_tools(force=True)
+        # filesystem mock 应被路由到 MockStdioMCPClient（提供 read_file / write_file）
+        assert "read_file" in registry.tool_to_servers
+        assert "write_file" in registry.tool_to_servers
+        assert isinstance(registry.clients["filesystem"], MockStdioMCPClient)
+
+    @pytest.mark.asyncio
+    async def test_web_routes_to_mock_http_client(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        registry = MCPToolRegistry(schema_cache=cache)
+        await registry.add_server(MCPServerConfig(
+            server_id="web", server_name="Web",
+            transport_type="mock", endpoint="mock://web",
+        ))
+        await registry.discover_tools(force=True)
+        assert "web_search" in registry.tool_to_servers
+        assert isinstance(registry.clients["web"], MockHttpMCPClient)
+
+    @pytest.mark.asyncio
+    async def test_unknown_mock_server_id_raises_value_error(self, tmp_path):
+        """_get_client 直接调用时，未知的 mock server_id 应抛 ValueError"""
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        registry = MCPToolRegistry(schema_cache=cache)
+        config = MCPServerConfig(
+            server_id="weird", server_name="W",
+            transport_type="mock", endpoint="mock://x",
+        )
+        with pytest.raises(ValueError, match="未知的 mock server_id"):
+            await registry._get_client("weird", config)
+
+
+# ============ discover_and_register_mcp_tools Tests (tool_wrapper.py 新加) ============
+
+
+class TestDiscoverAndRegisterMcpTools:
+    """覆盖 tool_wrapper.py:discover_and_register_mcp_tools 入口"""
+
+    @pytest.mark.asyncio
+    async def test_no_config_path_returns_empty_status(self):
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=None,
+        )
+        assert status == {"enabled_servers": [], "tools_registered": [], "errors": []}
+
+    @pytest.mark.asyncio
+    async def test_missing_config_file_returns_empty(self, tmp_path):
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp,
+            config_path=str(tmp_path / "nope.json"),
+        )
+        assert status["enabled_servers"] == []
+
+    @pytest.mark.asyncio
+    async def test_all_disabled_skips_discover(self, tmp_path):
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [{"server_id": "x", "enabled": False, "transport_type": "mock"}]
+        }))
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert status["enabled_servers"] == []
+        # 没启用任何 server，不应调用 discover（节省时间）
+        assert mcp.last_discovery_time == 0
+
+    @pytest.mark.asyncio
+    async def test_mock_filesystem_registers_two_tools(self, tmp_path):
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [{
+                "server_id": "filesystem", "server_name": "FS",
+                "transport_type": "mock", "endpoint": "mock://filesystem",
+                "enabled": True, "timeout_seconds": 5,
+            }]
+        }))
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert [s["server_id"] for s in status["enabled_servers"]] == ["filesystem"]
+        assert set(status["tools_registered"]) == {
+            "mcp_filesystem_read_file", "mcp_filesystem_write_file",
+        }
+        assert status["errors"] == []
+        # ToolRegistry 里真的能拿到
+        assert reg.get("mcp_filesystem_read_file") is not None
+        assert reg.get("mcp_filesystem_write_file") is not None
+
+    @pytest.mark.asyncio
+    async def test_multiple_servers_register_all_tools(self, tmp_path):
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [
+                {"server_id": "filesystem", "server_name": "FS",
+                 "transport_type": "mock", "endpoint": "mock://filesystem",
+                 "enabled": True},
+                {"server_id": "web", "server_name": "Web",
+                 "transport_type": "mock", "endpoint": "mock://web",
+                 "enabled": True},
+            ]
+        }))
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert len(status["enabled_servers"]) == 2
+        assert len(status["tools_registered"]) == 3
+        assert status["errors"] == []
+
+    @pytest.mark.asyncio
+    async def test_unknown_mock_server_id_collected_as_error(self, tmp_path):
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [{
+                "server_id": "weird", "transport_type": "mock",
+                "endpoint": "mock://x", "enabled": True,
+            }]
+        }))
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert any("weird" in e for e in status["errors"])
+
+    @pytest.mark.asyncio
+    async def test_invalid_json_collected_as_error(self, tmp_path):
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text("not json {{{")
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert any("JSON" in e or "json" in e for e in status["errors"])
+
+    @pytest.mark.asyncio
+    async def test_underscore_prefixed_fields_are_ignored(self, tmp_path):
+        """_note / _comment 等注释字段不应触发 MCPServerConfig 构造错误"""
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [{
+                "server_id": "filesystem", "server_name": "FS",
+                "transport_type": "mock", "endpoint": "mock://filesystem",
+                "enabled": True,
+                "_note": "comment",
+                "_future_use": ["a"],
+            }]
+        }))
+        reg, mcp = ToolRegistry(), MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert status["errors"] == []
+        assert "mcp_filesystem_read_file" in status["tools_registered"]
+
+
+# ============ MCPToolWrapper Tests (tool_wrapper.py 新加) ============
+
+
+class TestMCPToolWrapper:
+    """覆盖 tool_wrapper.py:MCPToolWrapper"""
+
+    @pytest.mark.asyncio
+    async def test_exposed_name_format(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        mcp = MCPToolRegistry(schema_cache=cache)
+        await mcp.add_server(MCPServerConfig(
+            server_id="filesystem", server_name="FS",
+            transport_type="mock", endpoint="mock://filesystem",
+        ))
+        await mcp.discover_tools(force=True)
+        schema = await mcp.get_tool_schema("read_file")
+        wrapper = MCPToolWrapper(mcp, schema)
+        assert wrapper.name() == "mcp_filesystem_read_file"
+        assert wrapper.raw_tool_name == "read_file"
+        assert wrapper.server_id == "filesystem"
+
+    @pytest.mark.asyncio
+    async def test_description_includes_mcp_source_tag(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        mcp = MCPToolRegistry(schema_cache=cache)
+        await mcp.add_server(MCPServerConfig(
+            server_id="filesystem", server_name="FS",
+            transport_type="mock", endpoint="mock://filesystem",
+        ))
+        await mcp.discover_tools(force=True)
+        schema = await mcp.get_tool_schema("read_file")
+        wrapper = MCPToolWrapper(mcp, schema)
+        assert wrapper.description().startswith("[MCP/filesystem] ")
+        assert "Read file" in wrapper.description()
+
+    @pytest.mark.asyncio
+    async def test_input_schema_passes_through(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        mcp = MCPToolRegistry(schema_cache=cache)
+        await mcp.add_server(MCPServerConfig(
+            server_id="filesystem", server_name="FS",
+            transport_type="mock", endpoint="mock://filesystem",
+        ))
+        await mcp.discover_tools(force=True)
+        schema = await mcp.get_tool_schema("read_file")
+        wrapper = MCPToolWrapper(mcp, schema)
+        assert wrapper.input_schema() == schema.input_schema
+
+    @pytest.mark.asyncio
+    async def test_call_succeeds_via_mock(self, tmp_path):
+        cache = ToolSchemaCache(cache_dir=str(tmp_path))
+        mcp = MCPToolRegistry(schema_cache=cache)
+        await mcp.add_server(MCPServerConfig(
+            server_id="filesystem", server_name="FS",
+            transport_type="mock", endpoint="mock://filesystem",
+        ))
+        await mcp.discover_tools(force=True)
+        schema = await mcp.get_tool_schema("read_file")
+        wrapper = MCPToolWrapper(mcp, schema)
+        result = await wrapper.call({"path": "/etc/hostname"})
+        assert result.success is True
+        assert "Mock" in result.content
+        assert result.execution_time >= 0
+
+    @pytest.mark.asyncio
+    async def test_call_unknown_tool_returns_mcp_error(self):
+        mcp = MCPToolRegistry()
+        wrapper_schema = CachedToolSchema.from_mcp_tool(
+            "ghost", {"name": "ghost_tool", "inputSchema": {}}
+        )
+        wrapper = MCPToolWrapper(mcp, wrapper_schema)
+        result = await wrapper.call({})
+        assert result.success is False
+        assert result.error_type == "MCPError"
+
+    @pytest.mark.asyncio
+    async def test_wrapper_callable_via_tool_registry(self, tmp_path):
+        """端到端：MCP wrapper 通过 ToolRegistry 调用应该和直接调一样"""
+        cfg = tmp_path / "mcp.json"
+        cfg.write_text(json.dumps({
+            "servers": [{
+                "server_id": "filesystem", "server_name": "FS",
+                "transport_type": "mock", "endpoint": "mock://filesystem",
+                "enabled": True,
+            }]
+        }))
+        reg = ToolRegistry()
+        mcp = MCPToolRegistry()
+        status = await discover_and_register_mcp_tools(
+            registry=reg, mcp_registry=mcp, config_path=str(cfg),
+        )
+        assert status["errors"] == [], f"discover failed: {status['errors']}"
+        # 通过 registry 拿
+        wrapper = reg.get("mcp_filesystem_read_file")
+        assert wrapper is not None
+        result = await wrapper.call({"path": "/tmp/test"})
+        assert result.success
+        # list_tools 暴露的 schema
+        schemas = reg.list_tools()
+        mcp_schemas = [s for s in schemas if s["name"].startswith("mcp_")]
+        assert len(mcp_schemas) == 2

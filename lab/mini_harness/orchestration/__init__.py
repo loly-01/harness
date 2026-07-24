@@ -1,5 +1,6 @@
 """MiniHarness 编排引擎模块"""
 
+from .delegate_tool import DelegateTaskTool
 from .engine import TaskManager, WorkflowStateMachine, OrchestrationEngine, AgentContext
 
 __all__ = [
@@ -7,4 +8,5 @@ __all__ = [
     "WorkflowStateMachine",
     "OrchestrationEngine",
     "AgentContext",
+    "DelegateTaskTool",
 ]

@@ -106,7 +106,7 @@ class TestCircuitBreaker:
 
 class TestModelConfig:
     def test_creation(self):
-        config = ModelConfig(provider=ModelProviderType.CLAUDE, model_id="claude-sonnet-4-6")
+        config = ModelConfig(provider=ModelProviderType.CLAUDE, model_id="claude-sonnet-4-20250514")
         assert config.provider == ModelProviderType.CLAUDE
         assert config.max_tokens == 4096
         assert config.timeout == 30
@@ -114,7 +114,7 @@ class TestModelConfig:
     def test_custom_config(self):
         config = ModelConfig(
             provider=ModelProviderType.CLAUDE,
-            model_id="claude-opus-4-6",
+            model_id="claude-opus-4-20250514",
             api_key="test-key",
             max_tokens=8192,
             timeout=60,
@@ -218,11 +218,11 @@ class TestOpenAIProvider:
 class TestModelSelectionEngine:
     def test_select_primary(self):
         primary = ModelConfig(
-            provider=ModelProviderType.CLAUDE, model_id="claude-sonnet-4-6", api_key="test"
+            provider=ModelProviderType.CLAUDE, model_id="claude-sonnet-4-20250514", api_key="test"
         )
         engine = ModelSelectionEngine(primary)
         provider = engine.select_model()
-        assert provider.config.model_id == "claude-sonnet-4-6"
+        assert provider.config.model_id == "claude-sonnet-4-20250514"
 
     def test_fallback_selection(self):
         primary = ModelConfig(provider=ModelProviderType.CLAUDE, model_id="primary", api_key="test")

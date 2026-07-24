@@ -8,10 +8,12 @@ import subprocess
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 from mini_harness.core.tool import Tool, ToolResult
 from mini_harness.security.guardrails import DangerousCommandDetector
 from mini_harness.security.path_validator import PathValidator
+from mini_harness.tools.registry import ToolRegistry
 
 # ============ Built-in Tools ============
 
@@ -276,6 +278,92 @@ class FileWriteTool(Tool):
         }
 
 
+class WebFetchTool(Tool):
+    """网页内容抓取工具，支持获取 URL 的文本内容。"""
+
+    ALLOWED_SCHEMES = ("http", "https")
+    MAX_RESPONSE_BYTES = 1024 * 512  # 512KB
+    DEFAULT_TIMEOUT = 15
+
+    BLOCKED_HOSTS = frozenset({
+        "localhost", "127.0.0.1", "0.0.0.0", "::1",
+        "169.254.169.254",  # cloud metadata
+    })
+
+    async def call(self, params: Dict[str, Any]) -> ToolResult:
+        import httpx
+
+        url = params.get("url", "")
+        timeout = params.get("timeout", self.DEFAULT_TIMEOUT)
+
+        start = time.time()
+
+        try:
+            self._validate_url(url)
+
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                resp = await client.get(
+                    url,
+                    headers={"User-Agent": "MiniHarness/0.1 (educational agent)"},
+                )
+                resp.raise_for_status()
+
+            content_type = resp.headers.get("content-type", "")
+            text = resp.text
+
+            if len(text) > self.MAX_RESPONSE_BYTES:
+                text = text[: self.MAX_RESPONSE_BYTES] + "\n... [truncated]"
+
+            return ToolResult(
+                success=True,
+                content=f"[{resp.status_code} {content_type}]\n{text}",
+                execution_time=time.time() - start,
+            )
+
+        except httpx.HTTPStatusError as e:
+            return ToolResult(
+                success=False,
+                content=f"HTTP {e.response.status_code}: {e.response.reason_phrase}",
+                execution_time=time.time() - start,
+                error_type="HTTPError",
+            )
+        except Exception as e:
+            return ToolResult(
+                success=False,
+                content=str(e),
+                execution_time=time.time() - start,
+                error_type=type(e).__name__,
+            )
+
+    def _validate_url(self, url: str) -> None:
+        parsed = urlparse(url)
+        if parsed.scheme not in self.ALLOWED_SCHEMES:
+            raise ValueError(f"Only HTTP/HTTPS URLs are allowed, got: {parsed.scheme}")
+        host = (parsed.hostname or "").lower()
+        if host in self.BLOCKED_HOSTS or host.startswith("10.") or host.startswith("192.168."):
+            raise ValueError(f"Access to internal host '{host}' is blocked")
+
+    def name(self) -> str:
+        return "web_fetch"
+
+    def description(self) -> str:
+        return "Fetch text content from a public HTTP/HTTPS URL"
+
+    def input_schema(self) -> Dict[str, Any]:
+        return {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Public HTTP/HTTPS URL to fetch"},
+                "timeout": {
+                    "type": "integer",
+                    "description": "Request timeout in seconds",
+                    "default": self.DEFAULT_TIMEOUT,
+                },
+            },
+            "required": ["url"],
+        }
+
+
 # ============ Execution Pipeline ============
 
 
@@ -302,7 +390,7 @@ class ToolResultBlock:
 class ExecutionPipeline:
     """工具执行流水线"""
 
-    def __init__(self, tool_registry: "ToolRegistry"):
+    def __init__(self, tool_registry: ToolRegistry):
         self.tool_registry = tool_registry
         self.execution_history = []
 

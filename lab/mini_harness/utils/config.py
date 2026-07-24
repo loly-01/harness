@@ -23,6 +23,12 @@ class Config:
         self.LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
         self.LLM_MODEL = os.getenv("LLM_MODEL", "gpt-4o-mini")
 
+        # ---- Fallback 模型（可选；主模型连续失败时自动切换） ----
+        # 三个变量必须同时设置才生效（与 OpenAI 兼容 API 配套）
+        self.LLM_FALLBACK_API_KEY = os.getenv("LLM_FALLBACK_API_KEY", "")
+        self.LLM_FALLBACK_BASE_URL = os.getenv("LLM_FALLBACK_BASE_URL", "")
+        self.LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "")
+
         # ---- Anthropic Claude API（使用 ClaudeProvider 时需要） ----
         self.ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 
